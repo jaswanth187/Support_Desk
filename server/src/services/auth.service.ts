@@ -1,10 +1,12 @@
+import { performance } from "node:perf_hooks";
+import { getRequestId } from "../utils/request-context";
 import type {
     ChangePasswordInput,
     LoginInput,
     RegisterInput,
     UpdateProfileInput,
 } from "../validators/auth.validator"
-import { findUserByEmail, createUser, createRefreshToken, findRefreshToken, rotateRefreshToken, revokeAllRefreshTokens, findUserById, revokeRefreshTokenForUser, updateUserPasswordAndRevokeSessions, updateUserProfile } from "../repositories/auth.repository"
+import { findUserByEmail, createUser, createRefreshToken, findRefreshToken, rotateRefreshToken, revokeAllRefreshTokens, findUserById, findUserForRefresh, revokeRefreshTokenForUser, updateUserPasswordAndRevokeSessions, updateUserProfile } from "../repositories/auth.repository"
 import { hashPassword, comparePassword } from "../utils/password"
 import { AppError } from "../utils/app-error"
 import { generateAccessToken, generateRefreshToken, getRefreshTokenExpiry, hashRefreshToken } from "../utils/token"
@@ -116,66 +118,106 @@ export const changeCurrentUserPassword = async (
     await updateUserPasswordAndRevokeSessions(userId, hashedPassword);
 }
 
+const measureRefreshStep = async <T>(
+    step: string,
+    operation: () => Promise<T>
+): Promise<T> => {
+    const startedAt = performance.now();
+
+    try {
+        return await operation();
+    } finally {
+        console.log({
+            event: "auth.refresh.step",
+            requestId: getRequestId(),
+            step,
+            durationMs: Number((performance.now() - startedAt).toFixed(2)),
+        });
+    }
+};
+
 export const refreshUserSession = async (rawToken: string) => {
-    const tokenHash = hashRefreshToken(rawToken);
+    const totalStartedAt = performance.now();
 
-    const storedToken = await findRefreshToken(tokenHash);
+    try {
+        const tokenHash = hashRefreshToken(rawToken);
 
-    if (!storedToken) {
-        throw new AppError(401, "Invalid refresh token")
+        const storedToken = await measureRefreshStep(
+            "find_refresh_token",
+            () => findRefreshToken(tokenHash)
+        );
+
+        if (!storedToken) {
+            throw new AppError(401, "Invalid refresh token");
+        }
+
+        if (storedToken.revokedAt) {
+            await measureRefreshStep(
+                "revoke_reused_token_sessions",
+                () => revokeAllRefreshTokens(storedToken.userId)
+            );
+            throw new AppError(401, "Refresh token reuse detected. Please login again");
+        }
+
+        if (storedToken.expiresAt <= new Date()) {
+            throw new AppError(401, "Refresh token has expired");
+        }
+
+        const user = await measureRefreshStep(
+            "find_refresh_user",
+            () => findUserForRefresh(storedToken.userId)
+        );
+
+        if (!user) {
+            throw new AppError(401, "Invalid refresh token");
+        }
+
+        if (user.role === "AGENT" && !user.isActive) {
+            await measureRefreshStep(
+                "revoke_deactivated_agent_sessions",
+                () => revokeAllRefreshTokens(user.id)
+            );
+            throw new AppError(403, "Your account has been deactivated. Contact an administrator.");
+        }
+
+        const newRefreshToken = generateRefreshToken();
+
+        const rotated = await measureRefreshStep(
+            "rotate_refresh_token",
+            () => rotateRefreshToken({
+                tokenId: storedToken.id,
+                userId: storedToken.userId,
+                newTokenHash: hashRefreshToken(newRefreshToken),
+                expiresAt: getRefreshTokenExpiry(),
+            })
+        );
+
+        if (!rotated) {
+            throw new AppError(401, "Refresh token is no longer valid");
+        }
+
+        const accessToken = generateAccessToken(user);
+
+        return {
+            accessToken,
+            refreshToken: newRefreshToken,
+            user: {
+                id: user.id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+                createdAt: user.createdAt,
+                updatedAt: user.updatedAt,
+            },
+        };
+    } finally {
+        console.log({
+            event: "auth.refresh.total",
+            requestId: getRequestId(),
+            durationMs: Number((performance.now() - totalStartedAt).toFixed(2)),
+        });
     }
-
-    if (storedToken.revokedAt) {
-        await revokeAllRefreshTokens(storedToken.userId);
-
-        throw new AppError(401, "Refresh toekn reuse detected. Please login again")
-    }
-
-    if (storedToken.expiresAt <= new Date()) {
-        throw new AppError(401, "Refresh token has expired")
-    }
-
-    const user = await findUserById(storedToken.userId);
-
-    if (!user) {
-        throw new AppError(401, "Invalid refresh token");
-    }
-
-    if (user.role === "AGENT" && !user.isActive) {
-        await revokeAllRefreshTokens(user.id);
-
-        throw new AppError(403, "Your account has been deactivated. Contact an administrator.");
-    }
-
-    const newRefreshToken = generateRefreshToken();
-
-    const rotated = await rotateRefreshToken({
-        tokenId: storedToken.id,
-        userId: storedToken.userId,
-        newTokenHash: hashRefreshToken(newRefreshToken),
-        expiresAt: getRefreshTokenExpiry(),
-    });
-
-    if (!rotated) {
-        // The token may have been rotated by another request after it was read.
-        throw new AppError(401, "Refresh token is no longer valid");
-    }
-
-    const accessToken = generateAccessToken(user);
-
-    return {
-        accessToken,
-        refreshToken: newRefreshToken,
-        user: {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            role: user.role,
-            createdAt: user.createdAt,
-            updatedAt: user.updatedAt,
-        },
-    };
-}
+};
 
 export const logoutUser = async (rawToken: string | undefined, userId: string) => {
     if (!rawToken) {
