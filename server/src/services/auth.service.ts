@@ -10,39 +10,78 @@ import { findUserByEmail, createUser, createRefreshToken, findRefreshToken, rota
 import { hashPassword, comparePassword } from "../utils/password"
 import { AppError } from "../utils/app-error"
 import { generateAccessToken, generateRefreshToken, getRefreshTokenExpiry, hashRefreshToken } from "../utils/token"
+const measureLoginStep = async <T>(
+    step: string,
+    operation: () => Promise<T>
+): Promise<T> => {
+    const startedAt = performance.now();
+
+    try {
+        return await operation();
+    } finally {
+        console.log({
+            event: "auth.login.step",
+            requestId: getRequestId(),
+            step,
+            durationMs: Number((performance.now() - startedAt).toFixed(2)),
+        });
+    }
+};
+
 export const loginUser = async (input: LoginInput) => {
-    const user = await findUserByEmail(input.email);
-    if (!user) {
-        throw new AppError(401, "Invalid email or password")
-    }
+    const totalStartedAt = performance.now();
 
-    const isPasswordValid = await comparePassword(input.password, user.password)
-    if (!isPasswordValid) {
-        throw new AppError(401, "Invalid email or password")
-    }
+    try {
+        const user = await measureLoginStep(
+            "find_user",
+            () => findUserByEmail(input.email)
+        );
 
-    if (user.role === "AGENT" && !user.isActive) {
-        throw new AppError(403, "Your account has been deactivated. Contact an administrator.");
-    }
+        if (!user) {
+            throw new AppError(401, "Invalid email or password");
+        }
 
-    const accessToken = generateAccessToken(user)
-    const refreshToken = generateRefreshToken();
+        const isPasswordValid = await measureLoginStep(
+            "compare_password",
+            () => comparePassword(input.password, user.password)
+        );
 
-    await createRefreshToken({
-        tokenHash: hashRefreshToken(refreshToken),
-        userId: user.id,
-        expiresAt: getRefreshTokenExpiry(),
-    })
+        if (!isPasswordValid) {
+            throw new AppError(401, "Invalid email or password");
+        }
 
-    return {
-        user: {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            role: user.role,
-        },
-        accessToken,
-        refreshToken,
+        if (user.role === "AGENT" && !user.isActive) {
+            throw new AppError(403, "Your account has been deactivated. Contact an administrator.");
+        }
+
+        const accessToken = generateAccessToken(user);
+        const refreshToken = generateRefreshToken();
+
+        await measureLoginStep(
+            "create_refresh_token",
+            () => createRefreshToken({
+                tokenHash: hashRefreshToken(refreshToken),
+                userId: user.id,
+                expiresAt: getRefreshTokenExpiry(),
+            })
+        );
+
+        return {
+            user: {
+                id: user.id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+            },
+            accessToken,
+            refreshToken,
+        };
+    } finally {
+        console.log({
+            event: "auth.login.total",
+            requestId: getRequestId(),
+            durationMs: Number((performance.now() - totalStartedAt).toFixed(2)),
+        });
     }
 }
 export const registerUser = async (input: RegisterInput) => {
