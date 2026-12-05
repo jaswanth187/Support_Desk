@@ -17,7 +17,7 @@ const measureQuery = async <T>(
     return await query();
   } finally {
     console.log({
-      event: "prisma.query",
+      event: "dashboard.transaction.operation_wait",
       requestId: getRequestId(),
       operation,
       timestamp: new Date().toISOString(),
@@ -37,7 +37,10 @@ export const getDashboardData = async (
         ? { assignedAgentId: userId }
         : {};
 
-  return prisma.$transaction(
+  const transactionStartedAt = performance.now();
+
+  try {
+    return await prisma.$transaction(
     async (tx) => {
       const [
         totalTickets,
@@ -143,5 +146,13 @@ export const getDashboardData = async (
     {
       isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
     }
-  );
+    );
+  } finally {
+    console.log({
+      event: "dashboard.transaction.total",
+      requestId: getRequestId(),
+      role,
+      durationMs: Number((performance.now() - transactionStartedAt).toFixed(2)),
+    });
+  }
 };
