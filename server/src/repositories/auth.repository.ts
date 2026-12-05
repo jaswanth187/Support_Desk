@@ -104,6 +104,22 @@ export const revokeRefreshToken = async (tokenHash: string) => {
   });
 };
 
+// Minimal user fields required to validate and restore a refresh session.
+export const findUserForRefresh = async (id: string) => {
+  return prisma.user.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      isActive: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  });
+};
+
 export const findUserById = async (id: string) => {
   return prisma.user.findUnique({
     where: { id },
