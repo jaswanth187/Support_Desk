@@ -9,9 +9,11 @@ import protectedRoutes from "./routes/protected.routes.js";
 import ticketRoutes from "./routes/ticket.routes"
 import dashboardRoutes from "./routes/dashboard.routes"
 import agentRoutes from "./routes/agent.routes.js";
+import { performanceMiddleware } from "./middlewares/performance.middleware.js";
 // import "dotenv/config"
 const app = express();
 app.set("trust proxy", 1);
+app.use(performanceMiddleware);
 app.use(cors({
     origin: new URL(env.CLIENT_URL).origin,
     credentials: true,

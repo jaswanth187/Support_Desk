@@ -21,6 +21,7 @@ vi.mock("../src/config/prisma.js", () => ({
 }));
 
 import { getDashboardData } from "../src/repositories/dashboard.repository.js";
+import { runWithRequestId } from "../src/utils/request-context.js";
 
 describe("dashboard repository", () => {
   beforeEach(() => {
@@ -82,5 +83,24 @@ describe("dashboard repository", () => {
         },
       ],
     });
+  });
+
+  it("logs dashboard query durations with the current request ID", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await runWithRequestId("request-123", () =>
+      getDashboardData("customer-1", "CUSTOMER")
+    );
+
+    expect(log).toHaveBeenCalledTimes(4);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "prisma.query",
+        requestId: "request-123",
+        operation: "dashboard.ticket.count",
+        timestamp: expect.any(String),
+        durationMs: expect.any(Number),
+      })
+    );
   });
 });

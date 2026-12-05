@@ -1,9 +1,30 @@
+import { performance } from "node:perf_hooks";
 import {
   Prisma,
   UserRole,
 } from "../../generate/prisma/client.js";
 
 import prisma from "../config/prisma.js";
+import { getRequestId } from "../utils/request-context.js";
+
+const measureQuery = async <T>(
+  operation: string,
+  query: () => Promise<T>
+): Promise<T> => {
+  const startedAt = performance.now();
+
+  try {
+    return await query();
+  } finally {
+    console.log({
+      event: "prisma.query",
+      requestId: getRequestId(),
+      operation,
+      timestamp: new Date().toISOString(),
+      durationMs: Number((performance.now() - startedAt).toFixed(2)),
+    });
+  }
+};
 
 export const getDashboardData = async (
   userId: string,
@@ -24,25 +45,25 @@ export const getDashboardData = async (
         priorityBreakdown,
         recentTickets,
       ] = await Promise.all([
-        tx.ticket.count({ where }),
+        measureQuery("dashboard.ticket.count", () => tx.ticket.count({ where })),
 
-        tx.ticket.groupBy({
+        measureQuery("dashboard.ticket.groupBy.status", () => tx.ticket.groupBy({
           by: ["status"],
           where,
           _count: {
             _all: true,
           },
-        }),
+        })),
 
-        tx.ticket.groupBy({
+        measureQuery("dashboard.ticket.groupBy.priority", () => tx.ticket.groupBy({
           by: ["priority"],
           where,
           _count: {
             _all: true,
           },
-        }),
+        })),
 
-        tx.ticket.findMany({
+        measureQuery("dashboard.ticket.findMany.recent", () => tx.ticket.findMany({
           where,
           take: 5,
           orderBy: {
@@ -68,13 +89,13 @@ export const getDashboardData = async (
               },
             },
           },
-        }),
+        })),
       ]);
 
       let agentWorkloads = undefined;
 
       if (role === "ADMIN") {
-        agentWorkloads = await tx.user.findMany({
+        agentWorkloads = await measureQuery("dashboard.user.findMany.workloads", () => tx.user.findMany({
           where: {
             role: "AGENT",
           },
@@ -91,7 +112,7 @@ export const getDashboardData = async (
           orderBy: {
             name: "asc",
           },
-        });
+        }));
       }
 
       return {
